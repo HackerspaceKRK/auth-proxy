@@ -3,14 +3,21 @@ import logging
 import struct
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 import time
 
 import httpx2
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from fastapi_utilities import repeat_every
-from pydantic import AliasPath, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AliasPath,
+    BaseModel,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings
 
@@ -48,9 +55,10 @@ class User(BaseModel):
         list[str], Field(validation_alias=AliasPath("attributes", "uniquecardId"))
     ] = []
     membership_expiration: Annotated[
-        int,
+        Optional[int],
         Field(
-            validation_alias=AliasPath("attributes", "membershipExpirationTimestamp")
+            default=None,
+            validation_alias=AliasPath("attributes", "membershipExpirationTimestamp"),
         ),
     ]
 
@@ -102,6 +110,13 @@ def auth():
     return
 
 
+def safe_parse_user(data: Any) -> Optional[User]:
+    try:
+        return User(**data)
+    except ValidationError as e:
+        logging.warning(f"Failed to parse user: {e}")
+
+
 async def fetch(timeout=60.0) -> list[User]:
     async with httpx2.AsyncClient(
         headers={
@@ -129,7 +144,7 @@ async def fetch(timeout=60.0) -> list[User]:
                     f"[HTTP] Timeout {timeout} reached on fetching users data, page: {next_page}, {t}"
                 )
                 raise t
-        return [User(**u) for u in results]
+        return [u for u in (safe_parse_user(u) for u in results) if u is not None]
 
 
 @repeat_every(seconds=300)
